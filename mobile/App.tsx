@@ -1,3 +1,4 @@
+
 import { useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import {
@@ -8,7 +9,9 @@ import {
   Text,
   View,
 } from 'react-native';
+
 import { getHealthStatus } from './src/services/api';
+import MapScreen from './src/screens/MapScreen';
 
 type HealthState =
   | { status: 'idle' }
@@ -17,7 +20,10 @@ type HealthState =
   | { status: 'error'; message: string };
 
 export default function App() {
-  const [healthState, setHealthState] = useState<HealthState>({ status: 'idle' });
+  const [healthState, setHealthState] = useState<HealthState>({
+    status: 'idle',
+  });
+  const [showMap, setShowMap] = useState(false);
 
   async function checkBackend() {
     setHealthState({ status: 'loading' });
@@ -28,9 +34,27 @@ export default function App() {
     } catch (error) {
       setHealthState({
         status: 'error',
-        message: error instanceof Error ? error.message : 'Une erreur inconnue est survenue.',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Une erreur inconnue est survenue.',
       });
     }
+  }
+
+  if (showMap) {
+    return (
+      <>
+        <MapScreen />
+        <Pressable
+          style={styles.backButton}
+          onPress={() => setShowMap(false)}
+        >
+          <Text style={styles.backButtonText}>Retour</Text>
+        </Pressable>
+        <StatusBar style="dark" />
+      </>
+    );
   }
 
   return (
@@ -40,7 +64,7 @@ export default function App() {
           <Text style={styles.eyebrow}>PARKSMART</Text>
           <Text style={styles.title}>Connexion au serveur</Text>
           <Text style={styles.description}>
-            Vérifiez que l’application mobile peut joindre l’API ParkSmart.
+            Vérifiez que l'application mobile peut joindre l'API ParkSmart.
           </Text>
         </View>
 
@@ -48,14 +72,16 @@ export default function App() {
           {healthState.status === 'loading' ? (
             <View style={styles.resultRow}>
               <ActivityIndicator color="#167D68" />
-              <Text style={styles.resultText}>Vérification en cours…</Text>
+              <Text style={styles.resultText}>Vérification en cours...</Text>
             </View>
           ) : healthState.status === 'success' ? (
             <Text style={styles.successText}>Serveur connecté</Text>
           ) : healthState.status === 'error' ? (
             <Text style={styles.errorText}>{healthState.message}</Text>
           ) : (
-            <Text style={styles.resultText}>Appuyez pour tester GET /health.</Text>
+            <Text style={styles.resultText}>
+              Appuyez pour tester GET /health.
+            </Text>
           )}
         </View>
 
@@ -63,17 +89,20 @@ export default function App() {
           accessibilityRole="button"
           disabled={healthState.status === 'loading'}
           onPress={checkBackend}
-          style={({ pressed }) => [
-            styles.button,
-            pressed && styles.buttonPressed,
-            healthState.status === 'loading' && styles.buttonDisabled,
-          ]}
+          style={styles.button}
         >
-          <Text style={styles.buttonText}>
-            {healthState.status === 'error' ? 'Réessayer' : 'Tester la connexion'}
-          </Text>
+          <Text style={styles.buttonText}>Tester la connexion</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShowMap(true)}
+          style={[styles.button, styles.mapButton]}
+        >
+          <Text style={styles.buttonText}>Afficher la carte GPS</Text>
         </Pressable>
       </View>
+
       <StatusBar style="dark" />
     </SafeAreaView>
   );
@@ -146,15 +175,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 16,
   },
-  buttonPressed: {
-    backgroundColor: '#116653',
-  },
-  buttonDisabled: {
-    opacity: 0.65,
+  mapButton: {
+    backgroundColor: '#245B9E',
   },
   buttonText: {
     color: '#FFFFFF',
     fontSize: 16,
+    fontWeight: '700',
+  },
+  backButton: {
+    position: 'absolute',
+    top: 55,
+    left: 20,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 10,
+    elevation: 5,
+  },
+  backButtonText: {
+    color: '#167D68',
     fontWeight: '700',
   },
 });
