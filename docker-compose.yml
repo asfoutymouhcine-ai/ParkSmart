@@ -27,6 +27,8 @@ services:
       DATABASE_URL: postgresql+psycopg://parksmart:${POSTGRES_PASSWORD}@postgres:5432/parksmart
     ports:
       - "8000:8000"
+    volumes:
+      - ./backend:/app
     depends_on:
       postgres:
         condition: service_healthy
