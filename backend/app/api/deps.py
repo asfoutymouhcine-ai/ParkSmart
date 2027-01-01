@@ -3,9 +3,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # En-têt
 from jwt import InvalidTokenError  # Jeton invalide ou expiré
 from sqlalchemy.orm import Session  # Accès aux utilisateurs
 
-from app.core.security import decode_access_token  # Vérification de la signature
+from app.core.security import VerifiedToken, verify_access_token  # Vérification de la signature
 from app.db.session import get_db  # Session de la requête
-from app.models import User  # Modèle de l’utilisateur
+from app.models import RevokedToken, User  # Modèle de l’utilisateur
 
 
 # HTTPBearer extrait le jeton sans imposer son message d’erreur.
@@ -20,18 +20,27 @@ def unauthorized() -> HTTPException:  # Refus commun aux jetons invalides
     )
 
 
-def get_token_user_id(
+def get_verified_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),  # Extraction automatique
-) -> int:
+) -> VerifiedToken:
     if credentials is None:  # Jeton absent ou schéma incorrect
         raise unauthorized()
     try:
         # Vérifie le JWT avant toute lecture SQL.
-        return decode_access_token(credentials.credentials)
+        return verify_access_token(credentials.credentials)
     except InvalidTokenError:
         raise unauthorized() from None  # Refus sans détail sensible
     except RuntimeError:  # Configuration JWT indisponible
         raise HTTPException(status_code=500, detail="Authentification indisponible.") from None
+
+
+def get_token_user_id(
+    token: VerifiedToken = Depends(get_verified_token),  # Signature et dates validées
+    db: Session = Depends(get_db),  # Session de la requête
+) -> int:
+    if db.get(RevokedToken, token.token_hash) is not None:  # Déconnexion déjà enregistrée
+        raise unauthorized()  # Refuse le jeton révoqué
+    return token.user_id  # Identité encore autorisée
 
 
 def get_current_user(

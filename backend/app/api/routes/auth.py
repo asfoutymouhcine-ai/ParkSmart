@@ -8,13 +8,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.deps import get_current_user  # Identifie le compte connecté
+from app.api.deps import get_current_user, get_verified_token  # Identifie le compte connecté
+from app.core.security import VerifiedToken  # Métadonnées du JWT vérifié
 from app.db.session import get_db
 from app.models import User  # Utilisateur chargé en base
 from app.schemas.auth import LoginError, LoginRequest, LoginResponse  # Schémas de connexion
 from app.schemas.user import ProfileError, RegistrationError, UserCreate, UserResponse, UserUpdate
 from app.services.auth import EmailAlreadyUsedError, register_user
 from app.services.auth import InvalidCredentialsError, authenticate_user  # Vérifie les identifiants
+from app.services.auth import revoke_token  # Déconnecte la session courante
 from app.services.user import update_user_profile  # Enregistre le nouveau nom
 
 
@@ -77,6 +79,11 @@ class ProfileRoute(AuthRoute):  # Messages propres au profil
         "extra_forbidden": "Seul le nom peut être modifié.",
     }
     server_error = "Impossible d’accéder au profil."
+
+
+class LogoutRoute(AuthRoute):  # Erreurs de déconnexion
+    validation_messages = {}  # Aucun corps à valider
+    server_error = "Impossible de se déconnecter."
 
 
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=RegistrationRoute)
@@ -166,3 +173,25 @@ def update_profile(
 
 
 router.include_router(profile_router)  # Ajoute les routes /auth/me
+
+
+logout_router = APIRouter(route_class=LogoutRoute)  # Déconnexion protégée
+
+
+@logout_router.post(
+    "/logout",
+    status_code=status.HTTP_204_NO_CONTENT,  # Succès sans contenu
+    dependencies=[Depends(get_current_user)],  # Exige un compte actif
+    responses={
+        401: {"description": "Jeton absent, invalide, expiré ou révoqué."},
+        500: {"description": "Déconnexion impossible."},
+    },
+)
+def logout(
+    token: VerifiedToken = Depends(get_verified_token),  # Réutilise la vérification
+    db: Session = Depends(get_db),  # Session SQL commune
+) -> None:
+    revoke_token(db, token)  # Invalide uniquement ce jeton
+
+
+router.include_router(logout_router)  # Ajoute POST /auth/logout

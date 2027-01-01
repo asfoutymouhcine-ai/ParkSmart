@@ -1,14 +1,16 @@
 from secrets import token_urlsafe  # Texte aléatoire pour le leurre
+from time import time  # Heure Unix actuelle
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert  # Insertion propre à PostgreSQL
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings  # Durée du jeton
 from app.core.security import create_access_token, verify_password  # Vérification et signature
-from app.core.security import hash_password
-from app.models import User
+from app.core.security import VerifiedToken, hash_password
+from app.models import RevokedToken, User
 from app.schemas.auth import LoginRequest, LoginResponse  # Contrat de connexion
 from app.schemas.user import UserCreate
 from app.schemas.user import UserResponse  # Champs publics uniquement
@@ -72,3 +74,19 @@ def authenticate_user(db: Session, data: LoginRequest) -> LoginResponse:
         expires_in=get_settings().access_token_seconds,  # Durée en secondes
         user=UserResponse.model_validate(user),  # Exclut le hachage
     )
+
+
+def revoke_token(db: Session, token: VerifiedToken) -> None:
+    try:
+        # Retire uniquement les révocations expirées.
+        db.execute(delete(RevokedToken).where(RevokedToken.expires_at <= int(time())))
+        statement = insert(RevokedToken).values(
+            token_hash=token.token_hash,  # Aucun JWT en clair
+            expires_at=token.expires_at,  # Expiration initiale du JWT
+        )
+        # Deux déconnexions simultanées restent compatibles.
+        db.execute(statement.on_conflict_do_nothing(index_elements=["token_hash"]))
+        db.commit()  # Rend la révocation persistante
+    except Exception:
+        db.rollback()  # Annule toute la transaction
+        raise  # Transmet l’échec à la route

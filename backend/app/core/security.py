@@ -1,10 +1,20 @@
 import re  # Format de l’identifiant
+from dataclasses import dataclass  # Regroupe les données vérifiées
 from datetime import datetime, timedelta, timezone  # Date, durée et fuseau
+from hashlib import sha256  # Empreinte sans jeton brut
+from secrets import token_hex  # Aléa propre à chaque connexion
 
 import bcrypt
 import jwt  # Signature et vérification PyJWT
 
 from app.core.config import get_settings  # Configuration partagée
+
+
+@dataclass(frozen=True)  # Valeurs non modifiables
+class VerifiedToken:
+    user_id: int  # Compte identifié
+    token_hash: str  # Empreinte de la partie signée
+    expires_at: int  # Expiration donnée par exp
 
 
 def hash_password(password: str) -> str:
@@ -36,10 +46,15 @@ def create_access_token(user_id: int) -> str:
         "exp": now + lifetime,  # Date d’expiration
     }
     # encode signe avec la clé locale.
-    return jwt.encode(claims, settings.signing_key, algorithm=settings.jwt_algorithm)
+    return jwt.encode(
+        claims,
+        settings.signing_key,
+        algorithm=settings.jwt_algorithm,
+        headers={"nonce": token_hex(16)},  # Distingue deux connexions simultanées
+    )
 
 
-def decode_access_token(token: str) -> int:
+def verify_access_token(token: str) -> VerifiedToken:
     settings = get_settings()
     try:
         # decode vérifie signature et dates.
@@ -66,4 +81,11 @@ def decode_access_token(token: str) -> int:
     user_id = int(subject)  # Conversion après validation
     if user_id > 2_147_483_647:  # Maximum du type INTEGER PostgreSQL
         raise jwt.InvalidTokenError("Identifiant JWT hors limites.")
-    return user_id
+    # L’en-tête et le contenu sont signés.
+    signed_part = token.rsplit(".", 1)[0]
+    token_hash = sha256(signed_part.encode("utf-8")).hexdigest()  # Empreinte hexadécimale
+    return VerifiedToken(user_id, token_hash, expires)
+
+
+def decode_access_token(token: str) -> int:
+    return verify_access_token(token).user_id  # Identifiant attendu par BF02
