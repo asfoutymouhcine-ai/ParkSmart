@@ -8,11 +8,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.deps import get_current_user  # Identifie le compte connecté
 from app.db.session import get_db
+from app.models import User  # Utilisateur chargé en base
 from app.schemas.auth import LoginError, LoginRequest, LoginResponse  # Schémas de connexion
-from app.schemas.user import RegistrationError, UserCreate, UserResponse
+from app.schemas.user import ProfileError, RegistrationError, UserCreate, UserResponse, UserUpdate
 from app.services.auth import EmailAlreadyUsedError, register_user
 from app.services.auth import InvalidCredentialsError, authenticate_user  # Vérifie les identifiants
+from app.services.user import update_user_profile  # Enregistre le nouveau nom
 
 
 VALIDATION_MESSAGES = {
@@ -27,6 +30,7 @@ VALIDATION_MESSAGES = {
 
 class AuthRoute(APIRoute):  # Filtre les erreurs sensibles
     validation_messages: dict[str, str]  # Messages propres à chaque route
+    server_error: str | None = None  # Message interne facultatif
 
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -36,14 +40,22 @@ class AuthRoute(APIRoute):  # Filtre les erreurs sensibles
                 return await handler(request)
             except RequestValidationError as exc:
                 # Les erreurs brutes peuvent contenir tout le corps, mot de passe inclus.
-                field = exc.errors()[0]["loc"][-1]
-                message = self.validation_messages.get(field, "Données JSON invalides.")
+                error = exc.errors()[0]
+                field = error["loc"][-1]
+                message = self.validation_messages.get(error["type"])  # Type d’erreur prioritaire
+                if message is None:
+                    message = self.validation_messages.get(field, "Données JSON invalides.")
                 raise HTTPException(status_code=422, detail=message) from None
             except StarletteHTTPException as exc:
                 # Un corps illisible peut être rejeté avant la validation Pydantic.
                 if exc.status_code != 400:
                     raise
                 raise HTTPException(status_code=422, detail="Données JSON invalides.") from None
+            except Exception:  # Couvre aussi les dépendances
+                if self.server_error is None:  # Traitement habituel des autres routes
+                    raise
+                # Masque les détails techniques.
+                raise HTTPException(status_code=500, detail=self.server_error) from None
 
         return handle
 
@@ -57,6 +69,14 @@ class LoginRoute(AuthRoute):  # Messages dédiés à la connexion
         "email": "Saisissez une adresse e-mail valide.",
         "password": "Saisissez votre mot de passe.",
     }
+
+
+class ProfileRoute(AuthRoute):  # Messages propres au profil
+    validation_messages = {
+        "nom": VALIDATION_MESSAGES["nom"],  # Même règle qu’à l’inscription
+        "extra_forbidden": "Seul le nom peut être modifié.",
+    }
+    server_error = "Impossible d’accéder au profil."
 
 
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=RegistrationRoute)
@@ -115,3 +135,34 @@ def login(data: LoginRequest) -> LoginResponse:
 
 
 router.include_router(login_router)  # Rattache la connexion au routeur existant
+
+
+profile_router = APIRouter(  # Routes protégées du profil
+    route_class=ProfileRoute,  # Filtre aussi les erreurs SQL
+    responses={  # Erreurs communes dans Swagger
+        401: {"model": ProfileError},  # Authentification requise
+        500: {"model": ProfileError},  # Erreur interne
+    },
+)
+
+
+@profile_router.get("/me", response_model=UserResponse)  # GET consulte le profil
+def get_profile(current_user: User = Depends(get_current_user)) -> UserResponse:
+    return UserResponse.model_validate(current_user)  # Limite les champs publics
+
+
+@profile_router.patch(  # PATCH modifie partiellement le profil
+    "/me",
+    response_model=UserResponse,  # Exclut le hachage
+    responses={422: {"model": ProfileError}},  # Nom ou champ invalide
+)
+def update_profile(
+    data: UserUpdate,  # Nom normalisé et validé
+    current_user: User = Depends(get_current_user),  # Compte identifié par JWT
+    db: Session = Depends(get_db),  # Même session que get_current_user
+) -> UserResponse:
+    user = update_user_profile(db, current_user, data)  # Enregistre le nom
+    return UserResponse.model_validate(user)  # Valide la réponse publique
+
+
+router.include_router(profile_router)  # Ajoute les routes /auth/me
