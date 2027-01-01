@@ -1,31 +1,20 @@
 """Depuis backend, avec Docker démarré : python -m unittest discover -s tests -v"""
 
 import asyncio
-import os
-import secrets
-import subprocess
-import time
-import unittest
 from threading import Barrier
 from unittest.mock import patch
 
 import bcrypt
-from alembic import command
-from alembic.config import Config
-from httpx import ASGITransport, AsyncClient
 from psycopg.errors import UniqueViolation
 from sqlalchemy import select
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.security import hash_password
-from app.db.session import get_engine
-from app.main import app
 from app.models import User
 from app.schemas.user import UserCreate
 from app.services.auth import register_user
+from tests.postgres import PostgresTestCase  # Base isolée commune
 
 
 REGISTER = "/auth/register"
@@ -36,54 +25,7 @@ VALID = {
 }
 
 
-class RegistrationTests(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        # Un PostgreSQL neuf par exécution, sans volume ni identifiants du projet.
-        password = secrets.token_hex(24)
-        container = subprocess.check_output(
-            [
-                "docker", "run", "--rm", "-d", "-p", "127.0.0.1::5432",
-                "-e", "POSTGRES_DB=parksmart_bf01_test", "-e", "POSTGRES_PASSWORD",
-                "postgres:16",
-            ],
-            env={**os.environ, "POSTGRES_PASSWORD": password},
-            text=True,
-        ).strip()
-        cls.addClassCleanup(
-            subprocess.run, ["docker", "stop", container],
-            check=True, stdout=subprocess.DEVNULL,
-        )
-        address = subprocess.check_output(
-            ["docker", "port", container, "5432/tcp"], text=True
-        ).strip()
-        port = int(address.split(":")[-1])
-        url = f"postgresql+psycopg://postgres:{password}@127.0.0.1:{port}/parksmart_bf01_test"
-        cls.enterClassContext(patch.dict(os.environ, DATABASE_URL=url))
-        get_settings.cache_clear()
-        get_engine.cache_clear()
-        cls.addClassCleanup(get_settings.cache_clear)
-        cls.addClassCleanup(get_engine.cache_clear)
-        cls.engine = get_engine()
-        cls.addClassCleanup(cls.engine.dispose)
-        if cls.engine.url != make_url(url):
-            raise RuntimeError("La base active ne correspond pas au conteneur de test.")
-
-        for _ in range(60):
-            try:
-                with cls.engine.connect():
-                    break
-            except OperationalError:
-                time.sleep(0.5)
-        else:
-            raise TimeoutError("PostgreSQL de test indisponible.")
-        command.upgrade(Config("alembic.ini"), "head")
-
-    async def asyncSetUp(self):
-        self.client = await self.enterAsyncContext(
-            AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
-        )
-
+class RegistrationTests(PostgresTestCase):
     def get_registered_user(self, db: Session, user_id: int) -> User:
         user = db.get(User, user_id)
         if user is None:
